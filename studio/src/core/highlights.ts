@@ -312,8 +312,8 @@ const AUTO_ORDER = ['topSpeed', 'maxHeartRate', 'power', 'climb', 'descent', 'co
  * detectors, keeping only moments `isUsable` accepts (e.g. covered by footage).
  * Returned in ride order.
  */
-export function autoPick(moments: Moment[], count: number, isUsable: (m: Moment) => boolean = () => true, gap = 20): Moment[] {
-  const chosen: Moment[] = [];
+export function autoPick<T extends Moment>(moments: T[], count: number, isUsable: (m: T) => boolean = () => true, gap = 20): T[] {
+  const chosen: T[] = [];
   const pools = AUTO_ORDER.map((id) => moments.filter((m) => m.detector === id && isUsable(m)));
   for (let round = 0; chosen.length < count && pools.some((p) => p.length > round); round++) {
     for (const pool of pools) {

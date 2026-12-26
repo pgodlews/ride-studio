@@ -49,7 +49,8 @@ unplaced and need an explicit recording time or manual pin.
 
 ## Using the application
 
-- **Auto-edit → Build timeline** preserves the existing timeline and explains why when no moments qualify. Replacing a nonempty timeline requires confirmation; cancellation preserves the saved edits.
+- **Auto-edit → Build timeline** preserves the existing timeline and explains why when no moments qualify. The whole requested clip must fit the public part of the editor map and have complete camera coverage. If trimming is enabled and no public route can be established, add clips manually. Replacing a nonempty timeline requires confirmation; cancellation preserves the saved edits.
+- **Timeline** flags gaps in the selected footage, including missing rear insets. Adding a source preserves its exact start and uses only whole 30 fps frames that fit the recording.
 - **Activities** accepts FIT and timestamped GPX files through the TypeScript importers. Camera videos use the existing metadata helpers. Still photos are imported in the editor.
 - **File → Load synthetic demo** creates a demonstration in the application's own library and opens it. Arrange widgets, select a video passage in the editor and export an MP4.
 - **File → Choose camera folder…** selects the directory containing `new-front` and `new-back`. It remembers the path and reads the camera originals in place; it does not copy the share.

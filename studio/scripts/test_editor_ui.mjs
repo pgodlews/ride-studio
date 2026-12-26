@@ -75,10 +75,68 @@ try {
   await open('empty-ui');
   await build();
   await page.waitForFunction(() => document.querySelector('.moments-panel [role=status]')?.textContent.includes('No moments detected'));
-  // Supply full synthetic footage, then exercise cancellation and accepted replacement.
+  // Model different camera windows using the same synthetic source.
   const video = join(temp, 'synthetic.mp4');
   execFileSync(process.env.STUDIO_FFMPEG ?? 'ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:rate=30', '-t', '120', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', video]);
-  writeFileSync(join(cache, 'phone-footage.json'), JSON.stringify([{ camera: 'front', name: 'SYNTHETIC.MP4', createdUtc: startUtc, duration: 120, clockOffsetSec: 0, brand: 'phone', rideId: 'synthetic-ui', width: 160, height: 90, displayWidth: 160, codec: 'h264', audio: null, preview: null, bottomStrip: 0, sourcePath: video }]));
+  const footage = { camera: 'front', name: 'SYNTHETIC.MP4', createdUtc: startUtc, duration: 120, clockOffsetSec: 0, brand: 'phone', rideId: 'synthetic-ui', width: 160, height: 90, displayWidth: 160, codec: 'h264', audio: null, preview: null, bottomStrip: 0, sourcePath: video };
+  const register = (...files) => writeFileSync(join(cache, 'phone-footage.json'), JSON.stringify(files));
+  const windowRide = 'synthetic-window';
+  writeFileSync(join(rides, windowRide + '.json'), JSON.stringify({ ...fixture, id: windowRide,
+    channels: { ...fixture.channels, distance: t.map((i) => 1000 + i * 10) } }));
+  const windowFile = { ...footage, rideId: windowRide, clockOffsetSec: 11, duration: 9 };
+  const buildWindow = async (seconds, trim, ...files) => {
+    register(...files);
+    await page.evaluate((m) => {
+      localStorage.setItem('studio.privacyZoneM', String(m));
+      localStorage.removeItem('studio.timeline.synthetic-window');
+    }, trim);
+    await open(windowRide);
+    await page.waitForSelector('.moment .cam.ok');
+    await page.select('.auto label:nth-child(2) select', String(seconds));
+    await build();
+    await page.waitForSelector('.auto [role=status]');
+    return page.evaluate(() => JSON.parse(localStorage.getItem('studio.timeline.synthetic-window')));
+  };
+  // Speed peaks at 16s. The suggested 8s window fits [11,20], the requested 10s starts at 10.
+  assert.deepEqual(await buildWindow(10, 0, windowFile), [], 'check the requested length before picking');
+  assert.deepEqual(await buildWindow(6, 150, windowFile), [], 'the clip starts inside the hidden first 150m despite a public peak');
+  const short = await buildWindow(3, 0, { ...windowFile, clockOffsetSec: 14, duration: 4, camera: 'rear' });
+  assert.deepEqual(short.map(c => [c.rideStart, c.duration, c.camera]), [[14.2, 3, 'rear']], 'shorter edits can use a shorter recording');
+  const late = { ...windowFile, clockOffsetSec: 12.42 };
+  assert.deepEqual(await buildWindow(6, 0, late), [], '20ms of missing footage must block an auto-edit');
+  const rear = { ...windowFile, camera: 'rear', name: 'REAR.MP4' };
+  const fallback = await buildWindow(6, 0, late, rear);
+  assert.deepEqual(fallback.map(c => c.camera), ['rear'], 'choose the camera covering the entire requested window');
+
+  // The timeline must flag small gaps and clear a pinned source when switching main cameras.
+  await page.click('.tclip .cam'); // rear -> front
+  assert.ok(await page.$('.tclip.cam-front.gap'), '20ms gap must be visible on a six-second clip');
+  const fractional = { ...windowFile, clockOffsetSec: 11.01, duration: 8.99 };
+  register(fractional, rear);
+  await page.evaluate(() => localStorage.removeItem('studio.timeline.synthetic-window'));
+  await open(windowRide);
+  await page.waitForSelector('.moment .cam.ok');
+  await page.click('.moment .add');
+  const selectedClip = () => page.evaluate(() => JSON.parse(localStorage.getItem('studio.timeline.synthetic-window'))[0]);
+  const source = await selectedClip();
+  assert.equal(source.sourceFile, fractional.name);
+  assert.equal(source.rideStart, 11.01, 'preserve the exact source start');
+  assert.equal(source.duration, 269 / 30, 'only include whole output frames within the file');
+  await page.click('.tclip .cam'); // front -> PiP
+  assert.equal((await selectedClip()).sourceFile, fractional.name);
+  assert.equal(await page.$('.tclip.gap'), null);
+  await page.click('.tclip .cam'); // PiP -> rear
+  assert.equal((await selectedClip()).sourceFile, undefined);
+  assert.equal(await page.$('.tclip.gap'), null, 'rear camera should resolve its own footage');
+  register(fractional);
+  await page.reload();
+  await page.waitForSelector('.moment .cam.ok');
+  await page.click('.tclip .cam'); // rear -> front
+  await page.click('.tclip .cam'); // front -> PiP
+  assert.ok(await page.$('.tclip.cam-pip.gap'), 'missing rear inset must be visible on the timeline');
+
+  // Supply full synthetic footage, then exercise cancellation and accepted replacement.
+  register(footage);
   await page.evaluate(() => localStorage.setItem('studio.privacyZoneM', '0'));
   await open();
   await page.waitForSelector('.moment .cam.ok');
@@ -99,7 +157,7 @@ try {
   await page.waitForSelector('.moments-panel');
   await build();
   await page.waitForFunction(() => document.querySelector('.moments-panel [role=status]')?.textContent.includes('Built a timeline'));
-  console.log('Editor UI passed: desktop/browser USB capability, no-picks explanations, persistent timeline preservation, cancelled/confirmed replacement and successful empty-timeline build.');
+  console.log('Editor UI passed: desktop/browser USB capability, no-picks explanations, clip length, privacy, camera coverage, source timing and persistent timeline replacement.');
 } finally {
   await browser?.close();
   await backend?.close();
