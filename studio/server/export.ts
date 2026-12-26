@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { cropRect, FORMATS, type Format } from '../src/core/framing';
-import { footagePieces, photoSourceInfo, sourceInfo, type FootageFile, type FootagePiece, type PhotoFile, type Project } from '../src/core/project';
+import { footageGap, footagePieces, photoSourceInfo, sourceInfo, type FootageFile, type FootagePiece, type PhotoFile, type Project } from '../src/core/project';
 import type { RideJson } from '../src/core/ride';
 import { startHudRenderer, type HudRenderer } from './hud';
 import type { StudioPaths } from './plugin';
@@ -68,12 +68,8 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 
 /** Export cannot silently compress missing source time. Validate before starting Chrome/FFmpeg. */
 export function assertFootageCoverage(pieces: FootagePiece[], duration: number, label: string) {
-  let end = 0;
-  for (const piece of pieces) {
-    if (piece.at - end > 0.001) throw new Error(`${label}: missing footage at ${end.toFixed(3)}–${piece.at.toFixed(3)} s; shorten or split the clip`);
-    end = piece.at + piece.duration;
-  }
-  if (duration - end > 0.001) throw new Error(`${label}: missing footage at ${end.toFixed(3)}–${duration.toFixed(3)} s; shorten or split the clip`);
+  const gap = footageGap(pieces, duration);
+  if (gap) throw new Error(`${label}: missing footage at ${gap[0].toFixed(3)}–${gap[1].toFixed(3)} s; shorten or split the clip`);
 }
 
 async function runExport(paths: StudioPaths, job: Job, project: Project, origin: string) {
@@ -180,7 +176,9 @@ async function runExport(paths: StudioPaths, job: Job, project: Project, origin:
   filters.push(`${clips.map((_, k) => `[v${k}][a${k}]`).join('')}concat=n=${clips.length}:v=1:a=1[vcat][acat]`);
   if (hasOverlays) {
     const hudIdx = input++;
-    args.push('-thread_queue_size', '64', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', 'pipe:0');
+    // FFmpeg 9.1 rejects -thread_queue_size on inputs. The PNG writer already
+    // waits for each stdin write, so use FFmpeg's default input buffering.
+    args.push('-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', 'pipe:0');
     filters.push(`[vcat][${hudIdx}:v]overlay=0:0:format=auto:eof_action=repeat,format=yuv420p[vout]`);
   } else filters.push('[vcat]format=yuv420p[vout]');
 

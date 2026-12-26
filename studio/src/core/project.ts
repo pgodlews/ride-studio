@@ -174,6 +174,21 @@ export function footagePieces(files: FootageFile[], camera: Camera, startMs: num
   return out;
 }
 
+/** First gap exceeding the exporter's 1 ms clock tolerance, in clip seconds. */
+export function footageGap(pieces: FootagePiece[], duration: number): [number, number] | null {
+  let end = 0;
+  for (const piece of pieces) {
+    if (piece.at - end > 0.001) return [end, piece.at];
+    end = piece.at + piece.duration;
+  }
+  return duration - end > 0.001 ? [end, duration] : null;
+}
+
+export function hasFootage(files: FootageFile[], camera: Camera, startMs: number, duration: number, rearOffsetSec: number): boolean {
+  const pieces = footagePieces(files, camera, startMs, duration, rearOffsetSec);
+  return pieces.length > 0 && !footageGap(pieces, duration);
+}
+
 /** Fraction of a window covered by a camera (0–1). */
 export function coverage(files: FootageFile[], camera: Camera, startMs: number, duration: number, rearOffsetSec = 0): number {
   return footagePieces(files, camera, startMs, duration, rearOffsetSec).reduce((s, p) => s + p.duration, 0) / duration;

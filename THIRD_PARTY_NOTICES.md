@@ -132,7 +132,7 @@ The direct studio dependencies below are pinned exactly (updated 30 October 2026
 | `saxes` | 6.0.0 | Louis-Dominique Dubeau and contributors | ISC |
 | `@types/node` | 26.6.4 | DefinitelyTyped contributors | MIT |
 | `@types/react`, `@types/react-dom` | 19.3.0 | DefinitelyTyped contributors | MIT |
-| `vite` | 7.3.7 | Evan You and Vite contributors | MIT |
+| `vite` | 7.3.8 | Evan You and Vite contributors | MIT |
 | `typescript` | 7.0.2 | Microsoft and TypeScript contributors | Apache-2.0 |
 | `@fontsource-variable/inter`, `@fontsource-variable/saira`, `@fontsource-variable/space-grotesk`, `@fontsource/barlow-condensed`, `@fontsource/bebas-neue` | 5.3.0 | Fontsource packaging; upstream font authors credited in each package's license | OFL-1.1 (existing font assets) |
 
@@ -158,3 +158,5 @@ macOS developer packaging uses Apple’s installed `ditto`, `PlistBuddy` and `co
 
 - `esbuild` 0.28.2: Evan Wallace and contributors, MIT; Vite’s build-time JavaScript/JSX transform.
 - `rollup` 4.64.6: Rollup contributors, MIT; Vite’s build-time bundler.
+
+Updated transitive dependencies include `ws` 8.23.4 (ws contributors, MIT) and `semver` 7.8.6 (npm contributors, ISC).

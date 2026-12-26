@@ -5,8 +5,9 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { DEFAULT_FRAMING, FORMATS, type Framing } from '../core/framing';
-import { autoPick, detectMoments, detectorById, type Moment } from '../core/highlights';
-import { coverage, mediaCoverage, photoRideTime, photoSourceInfo, photoUrl, programAt, sourceWindows, totalDuration, type CameraMode, type MediaInfo, type PhotoFile, type Project, type TimelineClip } from '../core/project';
+import { autoPick, detectMoments, detectorById } from '../core/highlights';
+import { routeWorld } from '../core/mercator';
+import { coverage, hasFootage, mediaCoverage, photoRideTime, photoSourceInfo, photoUrl, programAt, sourceWindows, totalDuration, type CameraMode, type MediaInfo, type PhotoFile, type Project, type TimelineClip } from '../core/project';
 import type { Ride } from '../core/ride';
 import { formatDuration, pad2, type UnitSystem } from '../core/units';
 import type { WidgetFrame } from '../core/widget';
@@ -26,6 +27,9 @@ import { SyncView, type SyncTarget } from './SyncView';
 
 const FPS = 30;
 const snap = (s: number) => Math.round(s * FPS) / FPS;
+// A camera can start between output frames. Keep that UTC anchor and round only
+// the duration down, so adding a whole source never requests frames past its end.
+const sourceDuration = (s: number) => Math.floor(s * FPS + 1e-8) / FPS;
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
@@ -65,19 +69,21 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   const program = useClock(0, Math.max(total, 1 / FPS));
   const src = useClock(0, ride.duration);
 
+  // Use the same public range as the map, including nonzero starting distances and missing data.
+  const route = skipZone === 0 ? null : routeWorld(ride, skipZone, 1);
+  const publicStart = skipZone === 0 ? 0 : route ? route.t[route.from] : Infinity;
+  const publicEnd = skipZone === 0 ? ride.duration : route ? route.t[route.to] : -Infinity;
   const moments: MomentInfo[] = useMemo(() => {
-    const totalDist = ride.extent('distance')[1];
     return detectMoments(ride, { units }).map((m) => {
       const ms = ride.startMs + m.start * 1000;
-      const d = ride.at('distance', m.peakT);
       return {
         ...m,
         front: coverage(files, 'front', ms, m.end - m.start, rearOffset),
         rear: coverage(files, 'rear', ms, m.end - m.start, rearOffset),
-        privacy: Number.isFinite(d) && (d < skipZone || d > totalDist - skipZone),
+        privacy: m.peakT < publicStart || m.peakT > publicEnd,
       };
     });
-  }, [ride, units, files, rearOffset, skipZone]);
+  }, [ride, units, files, rearOffset, publicStart, publicEnd]);
 
   const sources: MomentInfo[] = useMemo(() => sourceWindows(files, ride.startMs, ride.duration, rearOffset).map(({ file, start, end }) => ({
     id: `source-${file.camera}-${file.name}`, detector: 'source', sourceFile: file.name,
@@ -106,16 +112,10 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   const framing = clipFraming ?? framings[fmt.id] ?? DEFAULT_FRAMING;
   const frame: WidgetFrame = { ride, t: rideT, units, panelOpacity: opacity };
 
-  const fromMoment = (m: MomentInfo, seconds?: number): TimelineClip => {
-    let start = m.start;
-    let duration = m.end - m.start;
-    if (seconds) {
-      const ratio = (m.peakT - m.start) / Math.max(0.1, m.end - m.start);
-      start = Math.max(0, m.peakT - ratio * seconds);
-      duration = seconds;
-    }
+  const fromMoment = (m: MomentInfo): TimelineClip => {
     const camera: CameraMode = m.front < 0.99 && m.rear >= 0.99 ? 'rear' : m.detector === 'braking' && m.rear >= 0.99 ? 'pip' : 'front';
-    return { id: uid(), label: m.label, rideStart: snap(start), duration: snap(duration), camera, sourceFile: m.sourceFile, momentId: m.id, detector: m.detector };
+    return { id: uid(), label: m.label, rideStart: m.sourceFile ? m.start : snap(m.start),
+      duration: m.sourceFile ? sourceDuration(m.end - m.start) : snap(m.end - m.start), camera, sourceFile: m.sourceFile, momentId: m.id, detector: m.detector };
   };
 
   const preview = (m: MomentInfo) => {
@@ -130,6 +130,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   };
   const add = (m: MomentInfo, camera?: CameraMode) => {
     const c = fromMoment(m);
+    if (c.duration <= 0) return;
     if (camera) {
       c.camera = camera;
       if ((camera === 'rear' ? m.rear : m.front) < 0.99) c.sourceFile = undefined;
@@ -171,8 +172,8 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   };
   const addMedia = (m: MediaInfo) => {
     const c = mediaCoverage(m, ride.startMs, ride.duration);
-    if (!c) return;
-    const clip: TimelineClip = { id: uid(), label: m.label, rideStart: snap(c.start), duration: snap(m.duration), camera: 'front', sourceFile: m.name, detector: 'source' };
+    if (!c || m.duration < 1 / FPS) return;
+    const clip: TimelineClip = { id: uid(), label: m.label, rideStart: c.start, duration: sourceDuration(m.duration), camera: 'front', sourceFile: m.name, detector: 'source' };
     setClips([...clips, clip]);
     setSelClip(clip.id);
   };
@@ -205,19 +206,29 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   };
   const sourceMedia = mode === 'source' ? mediaLibrary.media.find((m) => m.name === source?.sourceFile) : undefined;
   const auto = (count: number, seconds: number) => {
-    const picks = autoPick(moments, count, (m: Moment) => {
-      const mi = m as MomentInfo;
-      return !mi.privacy && (mi.front >= 0.99 || mi.rear >= 0.99);
+    // Resize before checking camera availability, privacy and spacing. A detector's
+    // suggested window may be longer or shorter than the requested edit.
+    const latest = Math.floor((ride.duration - seconds) * FPS) / FPS;
+    const windows = moments.map((m) => {
+      const ratio = (m.peakT - m.start) / Math.max(0.1, m.end - m.start);
+      const start = Math.max(0, Math.min(latest, snap(m.peakT - ratio * seconds)));
+      const end = start + seconds;
+      const ms = ride.startMs + start * 1000;
+      return { ...m, start, end, privacy: start < publicStart || end > publicEnd,
+        front: Number(hasFootage(files, 'front', ms, seconds, rearOffset)),
+        rear: Number(hasFootage(files, 'rear', ms, seconds, rearOffset)) };
     });
+    const picks = autoPick(windows, count, (m) => !m.privacy && !!(m.front || m.rear));
     if (!picks.length) {
-      const uncovered = moments.some((m) => !m.privacy);
-      setAutoMessage(!moments.length ? 'No moments detected. Add clips manually.' : uncovered
-        ? 'No eligible moments have complete footage coverage. Import or sync footage, or add clips manually. Your timeline is unchanged.'
-        : 'All detected moments are inside the hidden start/finish zone. Adjust privacy settings or add clips manually. Your timeline is unchanged.');
+      if (!moments.length) setAutoMessage('No moments detected. Add clips manually.');
+      else if (seconds > ride.duration) setAutoMessage('The requested clips are longer than this activity. Try a shorter length or add clips manually.');
+      else if (windows.every((m) => m.privacy)) setAutoMessage('No clip of this length fits outside the hidden start/finish zone. Try a shorter length or add clips manually. Your timeline is unchanged.');
+      else setAutoMessage('No eligible moments have complete footage coverage. Import or sync footage, or add clips manually. Your timeline is unchanged.');
       return;
     }
     if (clips.length && !window.confirm(`Replace the existing ${clips.length}-clip timeline with ${picks.length} auto-selected clips?`)) return;
-    setClips(picks.map((m) => fromMoment(m as MomentInfo, seconds)));
+    setClips(picks.map(fromMoment));
+    setSelClip(null);
     setAutoMessage(`Built a timeline with ${picks.length} clips.`);
     setMode('program');
     src.setPlaying(false);
@@ -225,6 +236,16 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
     program.setPlaying(true);
   };
   const patchClip = (id: string, p: Partial<TimelineClip>) => setClips(clips.map((c) => (c.id === id ? { ...c, ...p } : c)));
+  const changeCamera = (clip: TimelineClip, camera: CameraMode) => patchClip(clip.id, {
+    camera, sourceFile: (camera === 'rear') === (clip.camera === 'rear') ? clip.sourceFile : undefined,
+  });
+  const missingFootage = useMemo(() => new Set(clips.filter((clip) => {
+    if (clip.kind === 'photo') return !photoLibrary.photos.some((p) => p.id === clip.photoId);
+    const ms = ride.startMs + clip.rideStart * 1000;
+    const mainFiles = clip.sourceFile ? files.filter((f) => f.name === clip.sourceFile) : files;
+    return !hasFootage(mainFiles, clip.camera === 'rear' ? 'rear' : 'front', ms, clip.duration, rearOffset)
+      || (clip.camera === 'pip' && !hasFootage(files, 'rear', ms, clip.duration, rearOffset));
+  }).map((clip) => clip.id)), [clips, files, photoLibrary.photos, ride.startMs, rearOffset]);
   const sel = clips.find((c) => c.id === selClip);
 
   // Custom clip marked on the map (start/end clicks), as a moment so preview/add reuse the same path.
@@ -232,6 +253,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
     if (mapSel.a === null || mapSel.b === null) return null;
     const start = Math.min(mapSel.a, mapSel.b);
     const end = Math.min(Math.max(mapSel.a, mapSel.b), start + 120);
+    if (end - start < 1 / FPS) return null;
     const ms = ride.startMs + start * 1000;
     const dist = ride.at('distance', end) - ride.at('distance', start);
     return {
@@ -246,7 +268,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, select, textarea, video') || mode === 'sync') return;
+      if (exporting || (e.target as HTMLElement).closest('input, select, textarea, video') || mode === 'sync') return;
       if (e.code === 'Space') {
         e.preventDefault();
         const c = mode === 'source' ? src : program;
@@ -268,7 +290,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   }
   return (
     <div className="app editor">
-      <header className="topbar">
+      <header className="topbar" inert={exporting}>
         {nav}
         <input className="name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
         <div className="controls">
@@ -283,7 +305,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
         </div>
       </header>
 
-      <div className="editor-main">
+      <div className="editor-main" inert={exporting}>
         <MomentsPanel ride={ride} moments={moments} sources={sources} selected={mode === 'source' ? source?.id ?? null : null}
           inTimeline={new Set(clips.map((c) => c.momentId ?? ''))} onPreview={preview} onAdd={add} onAuto={auto} autoMessage={autoMessage}
           photos={<MediaPanel ride={ride} media={mediaLibrary.media} error={mediaLibrary.error}
@@ -307,6 +329,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
                   <>
                     <span><b>In</b> {clockOf(Math.min(mapSel.a, mapSel.b ?? mapSel.a))}</span>
                     {mapSel.b !== null ? <span><b>Out</b> {clockOf(Math.max(mapSel.a, mapSel.b))}</span> : <span className="muted">click the end point…</span>}
+                    {mapSel.b !== null && !custom && <span>Choose two different points.</span>}
                     {custom && (
                       <>
                         <span>{custom.detail}{Math.abs(mapSel.b! - mapSel.a) > 120 ? ' (capped at 120 s)' : ''}</span>
@@ -380,10 +403,10 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
                   }} /> s</label>
                   <button className="small" onClick={() => startSync({ kind: 'photo', clipId: sel.id, photo: photoLibrary.photos.find((p) => p.id === sel.photoId), label: sel.label, rideT: sel.rideStart })}>Pin on map</button>
                 </> : <div className="group seg">
-                  {(['front', 'pip', 'rear'] as const).map((c) => <button key={c} className={sel.camera === c ? 'on' : ''} onClick={() => patchClip(sel.id, { camera: c, sourceFile: (c === 'rear') === (sel.camera === 'rear') ? sel.sourceFile : undefined })}>{c === 'pip' ? 'Front + rear' : c}</button>)}
+                  {(['front', 'pip', 'rear'] as const).map((c) => <button key={c} className={sel.camera === c ? 'on' : ''} onClick={() => changeCamera(sel, c)}>{c === 'pip' ? 'Front + rear' : c}</button>)}
                 </div>}
                 {sel.kind !== 'photo' && <span className="nudge">Slide
-                  {[-1, -0.2, 0.2, 1].map((d) => <button key={d} onClick={() => patchClip(sel.id, { rideStart: snap(Math.max(0, sel.rideStart + d)) })}>{d > 0 ? `+${d}` : d}s</button>)}
+                  {[-1, -0.2, 0.2, 1].map((d) => <button key={d} onClick={() => patchClip(sel.id, { rideStart: sel.sourceFile ? sel.rideStart + d : snap(Math.max(0, sel.rideStart + d)) })}>{d > 0 ? `+${d}` : d}s</button>)}
                 </span>}
                 <label className="check"><input type="checkbox" checked={!!sel.framing} onChange={(e) => patchClip(sel.id, { framing: e.target.checked ? framing : undefined })} /> Own framing</label>
                 <button className="link" onClick={() => { setClips(clips.filter((c) => c.id !== sel.id)); setSelClip(null); }}>Remove</button>
@@ -395,7 +418,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
         </section>
       </div>
 
-      <footer className="editor-foot">
+      <footer className="editor-foot" inert={exporting}>
         <div className="foot-bar">
           <strong>Timeline</strong>
           <span>{`${clips.length} clips · ${formatDuration(total).replace(/^0:/, '')}`}</span>
@@ -410,7 +433,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
         </div>
         <EditTimeline clips={clips} selected={selClip} onSelect={setSelClip} onChange={setClips}
           programT={program.t} onSeek={(pt) => { setMode('program'); src.setPlaying(false); program.setT(pt); }}
-          coverage={(c) => c.kind === 'photo' ? (photoLibrary.photos.some((p) => p.id === c.photoId) ? 1 : 0) : coverage(c.sourceFile ? files.filter((f) => f.name === c.sourceFile) : files, c.camera === 'rear' ? 'rear' : 'front', ride.startMs + c.rideStart * 1000, c.duration, rearOffset)}
+          missingFootage={missingFootage} onCamera={changeCamera}
           icon={(c) => c.kind === 'photo' ? '▧' : detectorById(c.detector ?? '')?.icon ?? '●'} />
       </footer>
 

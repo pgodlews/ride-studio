@@ -25,6 +25,7 @@ export const PRESETS = [
 
 export function ExportDialog({ project, onClose, onFormat }: { project: Project; onClose: () => void; onFormat: (id: string) => void }) {
   const [job, setJob] = useState<Job | null>(null);
+  const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const total = totalDuration(project);
   const photoCount = project.clips.filter((c) => c.kind === 'photo').length;
@@ -32,38 +33,53 @@ export function ExportDialog({ project, onClose, onFormat }: { project: Project;
 
   useEffect(() => {
     if (!job || job.status === 'done' || job.status === 'error') return;
-    const t = setInterval(async () => {
-      let r: Response;
+    // Schedule the next poll only after this response. Slow responses must never
+    // overwrite a newer (possibly completed) job.
+    const t = setTimeout(async () => {
       try {
-        r = await fetch(`/api/export/${job.id}`);
+        const r = await fetch(`/api/export/${job.id}`, { signal: AbortSignal.timeout(30000) });
+        if (r.status === 404) {
+          setJob({ ...job, status: 'error', message: 'Export job lost. The studio server may have restarted.' });
+          return;
+        }
+        if (!r.ok) throw new Error('Status unavailable');
+        const next: Job = await r.json();
+        if (next.id !== job.id || !['queued', 'hud', 'video', 'done', 'error'].includes(next.status)) throw new Error('Invalid job');
+        setJob(next);
       } catch {
-        setJob({ ...job, status: 'error', message: 'Lost connection to the studio server (stopped or restarted). Start it with npm run dev and export again.' });
-        return;
+        setJob({ ...job, status: 'error', message: 'Could not check progress. The export may still be running. Check the exports folder before retrying.' });
       }
-      if (r.ok) setJob(await r.json());
-      else if (r.status === 404) setJob({ ...job, status: 'error', message: 'Export job lost — the studio server restarted. Export again.' });
     }, 700);
-    return () => clearInterval(t);
+    return () => clearTimeout(t);
   }, [job]);
 
   const start = async () => {
     setErr(null);
-    const r = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project }) });
-    const body = await r.json();
-    if (!r.ok) return setErr(body.error ?? 'Export failed to start');
-    setJob({ id: body.id, status: 'queued', progress: 0, message: 'Queued', log: [], startedAt: Date.now() });
+    setStarting(true);
+    try {
+      const r = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project }), signal: AbortSignal.timeout(30000) });
+      const body = await r.json();
+      if (!r.ok) return setErr(body.error ?? 'Export failed to start');
+      if (!body.id) throw new Error('Missing export ID');
+      setJob({ id: body.id, status: 'queued', progress: 0, message: 'Queued', log: [], startedAt: Date.now() });
+    } catch {
+      setErr('Could not confirm the export started. Check the exports folder before retrying.');
+    } finally {
+      setStarting(false);
+    }
   };
 
-  const busy = job && job.status !== 'done' && job.status !== 'error';
+  const busy = starting || (job && job.status !== 'done' && job.status !== 'error');
   const phase = job?.status === 'hud' ? 'Starting HUD renderer (Chrome)' : job?.message;
   const overall = job ? (job.status === 'video' ? 0.05 + job.progress * 0.95 : job.status === 'done' ? 1 : job.status === 'hud' ? 0.02 : 0) : 0;
 
   return (
     <div className="modal-bg" onClick={() => !busy && onClose()}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Export" onClick={(e) => e.stopPropagation()}>
         <header>
           <h2>Export</h2>
-          <button className="link" onClick={onClose} disabled={!!busy}>Close</button>
+          <button className="link" autoFocus onClick={onClose} disabled={!!busy}>Close</button>
         </header>
         <div className="presets">
           {PRESETS.map((p) => (
@@ -99,7 +115,7 @@ export function ExportDialog({ project, onClose, onFormat }: { project: Project;
         )}
         {err && <p className="error">{err}</p>}
         <footer>
-          <button className="primary" disabled={!!busy || !project.clips.length} onClick={start}>{job?.status === 'done' ? 'Export again' : 'Export MP4'}</button>
+          <button className="primary" disabled={!!busy || !project.clips.length} onClick={start}>{starting ? 'Starting…' : job?.status === 'done' ? 'Export again' : 'Export MP4'}</button>
         </footer>
       </div>
     </div>

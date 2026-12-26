@@ -1,7 +1,8 @@
 // Developer packages using the pinned Electron runtime and the platform's own tools:
 // macOS uses Apple's ditto/PlistBuddy/codesign; Linux uses tar and dpkg-deb; Windows uses the bundled tar for a zip.
 // Avoids packaging dependencies outside the repository's permissive-license policy.
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -46,8 +47,30 @@ async function packageMac() {
   cpSync(join(studio, 'desktop-dist'), join(contents, 'Resources/app'), { recursive: true });
   copyElectronLicenses(join(contents, 'Resources'));
   // Ad-hoc signing fixes the copied bundle's local integrity; this is not Developer ID signing/notarization.
-  await run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app]);
-  console.log(`Developer-alpha application: ${app}`);
+  const sign = async (bundle) => {
+    await run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle]);
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+  };
+  try {
+    await sign(app);
+    console.log(`Developer-alpha application: ${app}`);
+  } catch (error) {
+    // Synced folders can immediately reapply FinderInfo to nested bundles. Sign a
+    // clean copy outside the sync provider and keep it intact inside an archive.
+    if (!error.stderr?.includes('resource fork, Finder information')) throw error;
+    const temp = mkdtempSync(join(tmpdir(), 'ride-studio-package-'));
+    const staged = join(temp, 'Ride Studio.app');
+    const archive = join(out, 'Ride Studio.zip');
+    try {
+      await run('/usr/bin/ditto', ['--norsrc', '--qtn', app, staged]);
+      await sign(staged);
+      await run('/usr/bin/ditto', ['-c', '-k', '--keepParent', staged, archive]);
+      rmSync(app, { recursive: true, force: true });
+      console.log(`Finder metadata prevented signing in the release folder. Extract this archive outside synced folders: ${archive}`);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
   console.log('Ad-hoc signed for local testing; not Developer ID signed or notarized for distribution.');
 }
 

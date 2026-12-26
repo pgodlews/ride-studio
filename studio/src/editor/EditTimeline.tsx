@@ -18,11 +18,12 @@ interface Props {
   onChange: (clips: TimelineClip[]) => void;
   programT: number;
   onSeek: (pt: number) => void;
-  coverage: (c: TimelineClip) => number;
+  missingFootage: ReadonlySet<string>;
+  onCamera: (clip: TimelineClip, camera: CameraMode) => void;
   icon: (c: TimelineClip) => string;
 }
 
-export function EditTimeline({ clips, selected, onSelect, onChange, programT, onSeek, coverage, icon }: Props) {
+export function EditTimeline({ clips, selected, onSelect, onChange, programT, onSeek, missingFootage, onCamera, icon }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const [drag, setDrag] = useState<{ id: string; dx: number } | null>(null);
@@ -83,10 +84,10 @@ export function EditTimeline({ clips, selected, onSelect, onChange, programT, on
       <div className="track">
         {clips.length === 0 && <div className="empty">Add moments with + or use Auto-edit to build a timeline.</div>}
         {clips.map((c, i) => {
-          const cov = coverage(c);
+          const gap = missingFootage.has(c.id);
           const isDrag = drag?.id === c.id;
           return (
-            <div key={c.id} className={`tclip cam-${c.camera} ${c.kind === 'photo' ? 'photo' : ''} ${selected === c.id ? 'sel' : ''} ${isDrag ? 'drag' : ''} ${cov < 0.99 ? 'gap' : ''}`}
+            <div key={c.id} className={`tclip cam-${c.camera} ${c.kind === 'photo' ? 'photo' : ''} ${selected === c.id ? 'sel' : ''} ${isDrag ? 'drag' : ''} ${gap ? 'gap' : ''}`}
               style={{ left: 16 + starts[i] * pxs, width: Math.max(4, c.duration * pxs - 3), transform: isDrag ? `translateX(${drag.dx}px)` : undefined }}
               onPointerDown={(e) => {
                 onSelect(c.id);
@@ -100,8 +101,8 @@ export function EditTimeline({ clips, selected, onSelect, onChange, programT, on
                 if (c.kind === 'photo') return;
                 const { rideStart, duration } = c;
                 track(e, (dx) => {
-                  const d = Math.min(duration - 1, dx / pxs);
-                  patch(c.id, { rideStart: snap(rideStart + d), duration: snap(duration - d) });
+                  const d = snap(Math.max(duration - 600, Math.min(Math.max(0, duration - 1), dx / pxs)));
+                  patch(c.id, { rideStart: rideStart + d, duration: snap(duration - d) });
                 });
               }} />
               <div className="inner">
@@ -111,13 +112,15 @@ export function EditTimeline({ clips, selected, onSelect, onChange, programT, on
               </div>
               <button className="cam" disabled={c.kind === 'photo'} title={c.kind === 'photo' ? 'Still photo' : `Camera: ${CAM_LABEL[c.camera]} (click to change)`}
                 onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => patch(c.id, { camera: NEXT_CAM[c.camera] })}>
+                onClick={() => onCamera(c, NEXT_CAM[c.camera])}>
                 {c.kind === 'photo' ? 'Photo' : c.camera === 'front' ? 'F' : c.camera === 'rear' ? 'R' : 'F+R'}
               </button>
-              {cov < 0.99 && <span className="warn" title="Part of this clip has no footage for the chosen camera">!</span>}
+              {gap && <span className="warn" title="Part of this clip has no footage for the chosen camera">!</span>}
               <div className="handle r" onPointerDown={(e) => {
                 const { duration } = c;
-                track(e, (dx) => patch(c.id, { duration: snap(Math.max(c.kind === 'photo' ? 1 / FPS : 1, Math.min(c.kind === 'photo' ? 120 : 60, duration + dx / pxs))) }));
+                const min = c.kind === 'photo' ? 1 / FPS : Math.min(1, duration);
+                const max = c.kind === 'photo' ? 120 : 600;
+                track(e, (dx) => patch(c.id, { duration: snap(Math.max(min, Math.min(max, duration + dx / pxs))) }));
               }} />
             </div>
           );
