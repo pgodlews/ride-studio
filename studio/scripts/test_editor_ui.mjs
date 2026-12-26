@@ -154,10 +154,45 @@ try {
   assert.equal(await stored(), built, 'successful replacement persists after restart');
   await page.evaluate(() => localStorage.removeItem('studio.timeline.synthetic-ui'));
   await page.reload();
-  await page.waitForSelector('.moments-panel');
+  await page.waitForSelector('.moment .cam.ok');
   await build();
   await page.waitForFunction(() => document.querySelector('.moments-panel [role=status]')?.textContent.includes('Built a timeline'));
-  console.log('Editor UI passed: desktop/browser USB capability, no-picks explanations, clip length, privacy, camera coverage, source timing and persistent timeline replacement.');
+  // An open export dialog must isolate the selected clip and keep a single request in flight.
+  await page.click('.tclip .inner');
+  const beforeDialog = await stored();
+  await page.click('.topbar .primary');
+  await page.waitForSelector('.modal');
+  await page.keyboard.press('Delete');
+  assert.equal(await page.$$eval('.tclip', (clips) => clips.length), JSON.parse(beforeDialog).length, 'Delete must not edit the timeline behind a modal');
+  let starts = 0;
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.setRequestInterception(true);
+  page.on('request', async (req) => {
+    if (req.url().endsWith('/api/export')) {
+      starts++;
+      if (starts === 1) {
+        await pending;
+        return req.abort();
+      }
+      return req.respond({ status: 202, contentType: 'application/json', body: JSON.stringify({ id: 'synthetic-job' }) });
+    }
+    if (req.url().endsWith('/api/export/synthetic-job')) return req.respond({ status: 503, body: 'Unavailable' });
+    return req.continue();
+  });
+  const startButton = '.modal footer button';
+  await page.click(startButton);
+  assert.ok(await page.$('.modal footer button:disabled'), 'lock the export button immediately');
+  await page.click(startButton);
+  release();
+  await page.waitForSelector('.modal .error');
+  assert.equal(starts, 1);
+  await page.click(startButton);
+  await page.waitForSelector('.job .bar .error');
+  assert.equal(await page.$eval(startButton, (b) => b.disabled), false, 'failed status polling must release the dialog');
+  await page.click('.modal header button');
+  assert.equal(await stored(), beforeDialog);
+  console.log('Editor UI passed: desktop/browser USB capability, no-picks explanations, clip length, privacy, camera coverage, source timing, persistent timeline replacement and export error recovery.');
 } finally {
   await browser?.close();
   await backend?.close();

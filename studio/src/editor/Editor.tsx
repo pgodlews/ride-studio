@@ -268,7 +268,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, select, textarea, video') || mode === 'sync') return;
+      if (exporting || (e.target as HTMLElement).closest('input, select, textarea, video') || mode === 'sync') return;
       if (e.code === 'Space') {
         e.preventDefault();
         const c = mode === 'source' ? src : program;
@@ -290,7 +290,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
   }
   return (
     <div className="app editor">
-      <header className="topbar">
+      <header className="topbar" inert={exporting}>
         {nav}
         <input className="name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
         <div className="controls">
@@ -305,7 +305,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
         </div>
       </header>
 
-      <div className="editor-main">
+      <div className="editor-main" inert={exporting}>
         <MomentsPanel ride={ride} moments={moments} sources={sources} selected={mode === 'source' ? source?.id ?? null : null}
           inTimeline={new Set(clips.map((c) => c.momentId ?? ''))} onPreview={preview} onAdd={add} onAuto={auto} autoMessage={autoMessage}
           photos={<MediaPanel ride={ride} media={mediaLibrary.media} error={mediaLibrary.error}
@@ -418,7 +418,7 @@ export function Editor({ ride, nav }: { ride: Ride; nav: ReactNode }) {
         </section>
       </div>
 
-      <footer className="editor-foot">
+      <footer className="editor-foot" inert={exporting}>
         <div className="foot-bar">
           <strong>Timeline</strong>
           <span>{`${clips.length} clips · ${formatDuration(total).replace(/^0:/, '')}`}</span>
