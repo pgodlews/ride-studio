@@ -176,7 +176,9 @@ async function runExport(paths: StudioPaths, job: Job, project: Project, origin:
   filters.push(`${clips.map((_, k) => `[v${k}][a${k}]`).join('')}concat=n=${clips.length}:v=1:a=1[vcat][acat]`);
   if (hasOverlays) {
     const hudIdx = input++;
-    args.push('-thread_queue_size', '64', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', 'pipe:0');
+    // FFmpeg 9.1 rejects -thread_queue_size on inputs. The PNG writer already
+    // waits for each stdin write, so use FFmpeg's default input buffering.
+    args.push('-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', 'pipe:0');
     filters.push(`[vcat][${hudIdx}:v]overlay=0:0:format=auto:eof_action=repeat,format=yuv420p[vout]`);
   } else filters.push('[vcat]format=yuv420p[vout]');
 
